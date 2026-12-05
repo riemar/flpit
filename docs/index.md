@@ -54,7 +54,7 @@ Where Python forces a difference, it is documented: [Where FlpIt differs](semant
 
 ## Built on FlpIt
 
-[flpit-stoop](https://github.com/riemar/flpit-stoop) is a web framework on FlpIt's Task runtime, in the style of
+[flpit-stoop](stoop/index.md) is a web framework on FlpIt's Task runtime, in the style of
 ASP.NET Core's minimal APIs, served by Granian with threads. On 4 cores of one machine, with free-threaded
 Python 3.14, it answers about 113,000 plaintext requests per second; ASP.NET Core on Kestrel reached about 217,000
 on the same cores and load.
@@ -66,6 +66,7 @@ on the same cores and load.
 - **[Async queries](async/index.md)**: the same operators over `async for`.
 - **[Semantics](semantics/index.md)**: what behaves like LINQ, with running proof.
 - **[Task runtime](task/index.md)**: tasks, cancellation, channels and concurrent collections.
+- **[flpit-stoop](stoop/index.md)**: a web framework on the Task runtime, with ASP.NET Core's execution model.
 - **[Explore .NET](dotnet.md)**: where all of this comes from, and how to try it.
 
 </div>

@@ -63,6 +63,11 @@ nav:
       - Channels: concurrency/channels.md
       - Concurrent collections: concurrency/collections.md
       - Threading primitives: concurrency/threading.md
+  - Web framework:
+      - flpit-stoop: stoop/index.md
+      - Getting started: stoop/getting-started.md
+      - DI and testing: stoop/di-and-testing.md
+      - Benchmarks: stoop/benchmarks.md
   - Explore .NET: dotnet.md
   - Changelog: changelog.md
 
