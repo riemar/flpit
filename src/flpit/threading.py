@@ -1133,9 +1133,9 @@ class AsyncLazy[T]:
             return cast("Task[T]", task)
         with self._lock:
             task = self._task
-            if not self._usable(task):
-                task = self._task = _task.Task.run(self._factory)
-            return cast("Task[T]", task)
+            if task is None or not self._usable(task):
+                task = self._task = cast("Task[T]", _task.Task.run(self._factory))
+            return task
 
     @property
     def is_started(self) -> bool:
@@ -1146,7 +1146,7 @@ class AsyncLazy[T]:
         task = self._task
         return task is not None and task.status == "succeeded"
 
-    def __await__(self) -> Generator[Any, None, T]:
+    def __await__(self) -> Generator[Any, Any, T]:
         return self.task.__await__()
 
     def __repr__(self) -> str:
