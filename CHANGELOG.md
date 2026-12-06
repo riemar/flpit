@@ -3,7 +3,7 @@
 All notable changes to FlpIt are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [0.5.2] - 2026-12-06
 
 ### Added
 
@@ -26,6 +26,12 @@ All notable changes to FlpIt are documented here. The format follows
   could hang forever. asyncio keeps tasks only weakly, and the bridge kept no reference either, so a garbage
   collection during the wait destroyed the task ("Task was destroyed but it is pending!"). The bridge now holds
   each task until it is done. Load made it frequent, because the collector runs more often.
+
+## [0.5.1] - 2026-11-28
+
+### Added
+
+- `THIRD-PARTY-NOTICES.md`, shipped in the package: … (notices entry)
 
 ## [0.5.0] - 2026-11-26
 
