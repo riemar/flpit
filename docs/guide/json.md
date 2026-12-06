@@ -12,6 +12,9 @@ description: Typed JSON serialization and deserialization for dataclasses with F
 - Property names are camel case by default: `first_name` becomes `firstName`.
 - `JProp("id")` sets an explicit JSON name, `JIgnore` leaves a field out, and `JInclude` explicitly includes an
   underscore-prefixed field that would otherwise be skipped.
+- `JProp("page_size", aliases=("limit",))` also accepts `limit` when reading, for example an old name clients
+  still send; writing always uses `page_size`. Aliases are exact JSON names (the naming policy doesn't apply).
+  If an object has several of them, the field's own name wins, then the aliases in order.
 - `FlpList.from_json(text, Person)` reads a JSON array straight into a `FlpList[Person]`. Pass the complete
   target type, such as `list[Person]`, to `JsonConvert.deserialize` so nested and generic values decode
   against the right schema.

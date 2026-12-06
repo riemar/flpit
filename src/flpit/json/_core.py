@@ -9,7 +9,7 @@ import dataclasses
 import re
 import threading
 import typing
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from enum import StrEnum
 from hashlib import blake2s
@@ -82,14 +82,37 @@ class JPropMeta(type):
         return SpecializedJProp
 
 class JProp:
-    __slots__ = ("json_name",)
-    json_name: str
+    """Sets a field's JSON name; ``aliases`` are further names accepted when reading.
 
-    def __init__(self, json_name: str):
+    ``JProp("page_size", aliases=("limit",))`` reads ``page_size`` or ``limit`` and always
+    writes ``page_size``. The name and the aliases are exact JSON names: the naming policy
+    doesn't apply to them. Without a name (``JProp(aliases=("limit",))``) the field keeps
+    the name the naming policy gives it. When a JSON object has several of them, the
+    field's own name wins, then the aliases in the order given.
+    """
+
+    __slots__ = ("json_name", "aliases")
+    json_name: str | None
+    aliases: tuple[str, ...]
+
+    def __init__(self, json_name: str | None = None, *, aliases: Iterable[str] = ()):
+        if isinstance(aliases, str):
+            raise TypeError("aliases must be a sequence of names, not a single string")
+        names = tuple(aliases)
+        if json_name is None and not names:
+            raise TypeError("JProp needs a JSON name, aliases, or both")
+        for name in names:
+            if not isinstance(name, str) or not name:
+                raise TypeError(f"aliases must be non-empty strings, got {name!r}")
+        if len(set(names)) != len(names) or (json_name is not None and json_name in names):
+            raise ValueError(f"duplicate JSON name in JProp({json_name!r}, aliases={names!r})")
         self.json_name = json_name
+        self.aliases = names
 
     # 1. This handles the standard initialization/metadata if needed
     def __repr__(self):
+        if self.aliases:
+            return f"JProp(json_name={self.json_name!r}, aliases={self.aliases!r})"
         return f"JProp(json_name={self.json_name!r})"
 
     # 2. This intercepts JProp[str] (the type subscription first)
@@ -207,6 +230,13 @@ def _field_directives(
         base_type = Annotated[(base_type, *remaining)]
 
     return base_type, ignored, included, json_name
+
+
+def _field_aliases(annotation: Any) -> tuple[str, ...]:
+    """The aliases of a field's ``JProp`` (names accepted when reading), or ``()``."""
+    if get_origin(annotation) is not typing.Annotated:
+        return ()
+    return next((item.aliases for item in get_args(annotation)[1:] if isinstance(item, JProp)), ())
 
 
 def _get_property_directive(prop_func: Callable[[Any, Any], None] | Callable[[Any], Any] | None):

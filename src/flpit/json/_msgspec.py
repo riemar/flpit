@@ -29,6 +29,7 @@ from flpit.json._core import (
     JsonUnknownFieldHandling,
     _allows_none,
     _apply_naming_policy,
+    _field_aliases,
     _field_directives,
     _get_property_directive,
     _is_dataclass_type,
@@ -58,6 +59,8 @@ class _WireType:
     """"decode" structs hold registered collections as plain lists (decoded natively),
     "encode" structs as _WireCollection (filled from FlpList & co. through the hook)."""
     struct: type | None = None
+    aliased: list[tuple[str, tuple[str, ...], str, Any, Any, bool]] = dataclasses.field(default_factory=list)
+    """Decode mode: (field, alias attributes, JSON name, default, default factory, implicit None) per aliased field."""
 
     @property
     def module_name(self: _WireType) -> str:
@@ -249,6 +252,21 @@ def _struct_fields(
             else:
                 field_options["default"] = default_val
 
+        aliases = _field_aliases(source_annotation)
+        if aliases and info.mode == "decode":
+            # msgspec has no aliases: each one is a hidden field of its own, and the struct's
+            # __post_init__ resolves them. The field itself starts UNSET to tell "absent" apart.
+            attributes = tuple(f"_flpit_alias_{field.name}_{i}" for i in range(len(aliases)))
+            definitions.append((field.name, annotation, msgspec.field(name=wire_name, default=msgspec.UNSET)))
+            for attribute, alias in zip(attributes, aliases):
+                definitions.append((attribute, annotation, msgspec.field(name=alias, default=msgspec.UNSET)))
+            info.aliased.append((
+                field.name, attributes, wire_name,
+                field.default, field.default_factory,
+                field.default is MISSING and field.default_factory is MISSING and _allows_none(annotation),
+            ))
+            continue
+
         spec = (field.name, annotation, msgspec.field(**field_options))
         definitions.append(spec)
 
@@ -271,6 +289,8 @@ def _struct_fields(
 
             if not included and json_name is None:
                 continue
+            if _field_aliases(get_type_hints(value.fget, include_extras=True).get("return")):
+                raise ValueError(f"{info.source.__qualname__}.{name}: JProp aliases are only supported on fields")
 
             annotation = _rewrite_type(annotation, info, graph)
             wire_name = json_name if json_name is not None else _apply_naming_policy(name, jso.naming_policy)
@@ -317,16 +337,53 @@ def _create_structs(
     """Create the generated msgspec structs for every node in the graph."""
     for wt in graph.values():
         fields = _struct_fields(wt, graph, jso)
+        _check_wire_names(wt.source, fields)
+        namespace = _behavior_namespace(wt.source)
+        if wt.aliased:
+            namespace["__post_init__"] = _resolve_aliases(wt.aliased)
         wt.struct = msgspec.defstruct(
             wt.class_name,
             fields,
             module=wt.module_name,
-            namespace=_behavior_namespace(wt.source),
+            namespace=namespace,
             rename=None,
             kw_only=True,  # optional fields may precede required ones (dataclass order)
             omit_defaults=jso.default_handling.value == JsonDefaultHandling.exclude,
             forbid_unknown_fields=jso.unknown_field_handling.value == JsonUnknownFieldHandling.disallow,
         )
+
+
+def _check_wire_names(source: type, fields: list[tuple[Any, ...]]) -> None:
+    seen: dict[str, str] = {}
+    for attribute, _, options in fields:
+        wire = options.name if options.name is not None else attribute
+        owner = attribute.split("_flpit_alias_", 1)[1].rsplit("_", 1)[0] if attribute.startswith("_flpit_alias_") else attribute
+        if wire in seen and seen[wire] != owner:
+            raise ValueError(f"{source.__qualname__}: '{owner}' and '{seen[wire]}' both map to JSON name '{wire}'")
+        seen.setdefault(wire, owner)
+
+
+def _resolve_aliases(aliased: list[tuple[str, tuple[str, ...], str, Any, Any, bool]]) -> Any:
+    unset = msgspec.UNSET
+
+    def __post_init__(self: Any) -> None:
+        for name, attributes, wire, default, factory, implicit_none in aliased:
+            if getattr(self, name) is unset:
+                value = next((getattr(self, a) for a in attributes if getattr(self, a) is not unset), unset)
+                if value is unset:
+                    if default is not MISSING:
+                        value = default
+                    elif factory is not MISSING:
+                        value = factory()
+                    elif implicit_none:
+                        value = None
+                    else:
+                        raise ValueError(f"Object missing required field `{wire}`")
+                setattr(self, name, value)
+            for attribute in attributes:
+                setattr(self, attribute, unset)
+
+    return __post_init__
 
 
 def _validate_structs(graph: dict[type, _WireType]) -> None:

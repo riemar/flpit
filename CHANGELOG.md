@@ -7,6 +7,10 @@ All notable changes to FlpIt are documented here. The format follows
 
 ### Added
 
+- `JProp` aliases: `JProp("page_size", aliases=("limit",))` reads `page_size` or `limit` and writes only
+  `page_size`. Aliases are exact JSON names, count as known fields for `JsonUnknownFieldHandling.disallow`, and
+  are rejected on properties and where they clash with another field's name. Both backends.
+
 - `THIRD-PARTY-NOTICES.md`, shipped in the package: `flpit.channels` is ported from .NET's
   `System.Threading.Channels` and the ported .NET tests come from `dotnet/runtime`, both MIT-licensed by the .NET
   Foundation and Contributors. The package metadata uses an SPDX license expression (`License-Expression: MIT`).

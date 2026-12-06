@@ -37,6 +37,7 @@ from flpit.json._core import (
     JsonUnknownFieldHandling,
     _allows_none,
     _apply_naming_policy,
+    _field_aliases,
     _field_directives,
     _get_property_directive,
     _nested_dataclasses,
@@ -229,6 +230,7 @@ class _FieldSpec:
     default: Any               # MISSING when none
     default_factory: Any       # MISSING when none
     implicit_none: bool        # optional without default -> None
+    aliases: tuple[str, ...] = ()  # further names accepted when reading
 
 
 @dataclasses.dataclass(slots=True)
@@ -257,6 +259,9 @@ def _class_layout(cls: type, jso: JsonSerializerOptions) -> tuple[list[_FieldSpe
             continue
         wire = json_name if json_name is not None else _apply_naming_policy(field.name, jso.naming_policy)
         claim(wire, field.name)
+        aliases = _field_aliases(hints[field.name])
+        for alias in aliases:
+            claim(alias, field.name)
         fields.append(_FieldSpec(
             name=field.name,
             wire=wire,
@@ -266,6 +271,7 @@ def _class_layout(cls: type, jso: JsonSerializerOptions) -> tuple[list[_FieldSpe
             default_factory=field.default_factory,
             implicit_none=(field.default is MISSING and field.default_factory is MISSING
                            and _allows_none(annotation)),
+            aliases=aliases,
         ))
 
     field_names = {f.name for f in dataclasses.fields(cls)}
@@ -281,11 +287,17 @@ def _class_layout(cls: type, jso: JsonSerializerOptions) -> tuple[list[_FieldSpe
         annotation, _, included, json_name = _get_property_directive(value.fget)
         if not included and json_name is None:
             continue
+        if _property_aliases(value.fget):
+            raise ValueError(f"{cls.__qualname__}.{name}: JProp aliases are only supported on fields")
         wire = json_name if json_name is not None else _apply_naming_policy(name, jso.naming_policy)
         claim(wire, name)
         properties.append(_PropertySpec(name, wire, annotation))
 
     return fields, properties
+
+
+def _property_aliases(getter: Any) -> tuple[str, ...]:
+    return _field_aliases(get_type_hints(getter, include_extras=True).get("return"))
 
 
 def _strip_annotated(tp: Any) -> Any:
@@ -586,9 +598,9 @@ class _DecoderBuilder:
     def _dataclass(self, cls: type) -> Converter:
         fields, properties = _class_layout(cls, self.jso)
         forbid = self.jso.unknown_field_handling == JsonUnknownFieldHandling.disallow
-        known = {f.wire for f in fields} | {p.wire for p in properties}
+        known = {f.wire for f in fields} | {a for f in fields for a in f.aliases} | {p.wire for p in properties}
         plan = [
-            (f.name, f.wire, self.build(f.annotation),
+            (f.name, f.wire, f.aliases, self.build(f.annotation),
              f.default is MISSING and f.default_factory is MISSING and not f.implicit_none,
              f.implicit_none, f.init)
             for f in fields
@@ -604,12 +616,15 @@ class _DecoderBuilder:
                         raise _Invalid(f"Object contains unknown field `{k}`")
             kwargs: dict[str, Any] = {}
             late: list[tuple[str, Any]] = []
-            for name, wire, decode, required, implicit_none, init in plan:
-                if wire in v:
+            for name, wire, aliases, decode, required, implicit_none, init in plan:
+                key = wire
+                if wire not in v and aliases:
+                    key = next((alias for alias in aliases if alias in v), wire)
+                if key in v:
                     try:
-                        value = decode(v[wire])
+                        value = decode(v[key])
                     except _Invalid as exc:
-                        raise exc.at(wire) from None
+                        raise exc.at(key) from None
                 elif required:
                     raise _Invalid(f"Object missing required field `{wire}`")
                 elif implicit_none:
