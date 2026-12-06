@@ -8,6 +8,7 @@ import select
 import socket
 import threading
 import time
+import weakref
 
 import pytest
 
@@ -135,6 +136,83 @@ def test_sockets_timers_and_getaddrinfo(backend):
         writer.close()
 
     assert result_of(run_asyncio(echo()), 10) == b"PING\n"
+
+
+def test_a_waiting_call_survives_garbage_collection(backend):
+    # asyncio keeps tasks only weakly, and a stream read is reachable from the loop only weakly too.
+    # The bridge must hold the task until it is done, or a GC run while it waits destroys it.
+    listener = socket.create_server(("127.0.0.1", 0))
+    port = listener.getsockname()[1]
+    request_seen, may_answer = threading.Event(), threading.Event()
+
+    def serve():
+        conn, _ = listener.accept()
+        with conn:
+            conn.recv(1)
+            request_seen.set()
+            may_answer.wait(10)
+            conn.sendall(b"y")
+
+    threading.Thread(target=serve, daemon=True).start()
+    loops = []
+
+    async def ask():
+        loops.append(asyncio.get_running_loop())
+        reader, writer = await asyncio.open_connection("127.0.0.1", port)
+        writer.write(b"x")
+        answer = await reader.readexactly(1)  # the only strong reference to the task is the bridge's
+        writer.close()
+        return answer
+
+    async def nothing():
+        return None
+
+    try:
+        task = run_asyncio(ask())
+        assert request_seen.wait(10)
+        # Runs on the same loop after ask's current step, so ask is suspended in readexactly by then.
+        asyncio.run_coroutine_threadsafe(nothing(), loops[0]).result(10)
+        gc.collect()
+        may_answer.set()
+        assert result_of(task, 10) == b"y"
+    finally:
+        may_answer.set()
+        listener.close()
+
+
+def test_finished_calls_are_released(backend):
+    # The bridge holds each asyncio task only until it is done; reference counting frees it then.
+    refs = []
+
+    @asyncio_task
+    async def call(kind):
+        refs.append(weakref.ref(asyncio.current_task()))
+        await asyncio.sleep(0)
+        if kind == 1:
+            raise ValueError("failed")
+        if kind == 2:
+            raise asyncio.CancelledError
+        return kind
+
+    async def nothing():
+        return None
+
+    gc.disable()
+    try:
+        for i in range(300):
+            try:
+                result_of(call(i % 3), 10)
+            except (ValueError, OperationCanceledError):
+                pass
+        for loop in list(asyncio_bridge._get_pool().loops):  # let every done callback run
+            asyncio.run_coroutine_threadsafe(nothing(), loop).result(5)
+        alive = [ref for ref in refs if ref() is not None]
+    finally:
+        gc.enable()
+    assert len(refs) == 300
+    assert alive == []
+    for loop in asyncio_bridge._get_pool().loops:
+        assert not getattr(loop, "_flpit_running_tasks", set())
 
 
 def test_run_in_executor_uses_flpit_pool(backend):

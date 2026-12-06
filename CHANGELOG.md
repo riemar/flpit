@@ -11,6 +11,13 @@ All notable changes to FlpIt are documented here. The format follows
   `System.Threading.Channels` and the ported .NET tests come from `dotnet/runtime`, both MIT-licensed by the .NET
   Foundation and Contributors. The package metadata uses an SPDX license expression (`License-Expression: MIT`).
 
+### Fixed
+
+- `asyncio_bridge`: a call waiting on asyncio streams (`asyncio.open_connection`, and libraries built on them)
+  could hang forever. asyncio keeps tasks only weakly, and the bridge kept no reference either, so a garbage
+  collection during the wait destroyed the task ("Task was destroyed but it is pending!"). The bridge now holds
+  each task until it is done. Load made it frequent, because the collector runs more often.
+
 ## [0.5.0] - 2026-11-26
 
 ### Removed

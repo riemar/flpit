@@ -547,6 +547,26 @@ async def _await(awaitable: Awaitable[T]) -> T:
     return await awaitable
 
 
+_RUNNING: Final = "_flpit_running_tasks"
+
+
+def _keep_until_done(loop: asyncio.AbstractEventLoop, task: asyncio.Task[Any]) -> None:
+    """Hold ``task`` strongly until it is done.
+
+    asyncio keeps only weak references to tasks, and an awaited stream read is reachable from
+    the loop only weakly too (``StreamReaderProtocol`` holds its reader by weakref). Without this,
+    a cyclic GC run while the task waits destroys it ("Task was destroyed but it is pending!")
+    and the caller waits forever. The set lives on the loop: the reference goes when the task
+    is done, or with the loop.
+    """
+    running: set[asyncio.Task[Any]] | None = getattr(loop, _RUNNING, None)
+    if running is None:
+        running = set()
+        setattr(loop, _RUNNING, running)
+    running.add(task)
+    task.add_done_callback(running.discard)
+
+
 class _Run:
     """One asyncio task started for run_asyncio: its token registration and completion."""
 
@@ -610,6 +630,7 @@ def _start(loop: asyncio.AbstractEventLoop, pool: _LoopPool | None, coroutine: C
         else:
             coroutine = _after_gate(gate, coroutine)
     task = loop.create_task(coroutine, context=context)
+    _keep_until_done(loop, task)
     run.task = task
     task.add_done_callback(run.finish)
     if run.cancel_requested:
@@ -848,7 +869,7 @@ class PerLoop(LoopLocal[T]):
             if loop.is_closed():
                 continue
             if loop is running:
-                loop.create_task(_close_value(value))  # cannot wait for our own loop
+                _keep_until_done(loop, loop.create_task(_close_value(value)))  # cannot wait for our own loop
                 continue
             try:
                 pending.append(asyncio.run_coroutine_threadsafe(_close_value(value), loop))
