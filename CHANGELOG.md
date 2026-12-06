@@ -7,6 +7,11 @@ All notable changes to FlpIt are documented here. The format follows
 
 ### Added
 
+- `flpit.threading.Lazy[T]` and `LazyThreadSafetyMode`, as .NET's `Lazy<T>`: a value created on first use, by default
+  exactly once however many threads read it; factory exceptions are cached as in .NET. The tests are ported from
+  `dotnet/runtime` (`LazyTests.cs`). `flpit.threading.AsyncLazy[T]`: the same for async initialization, one shared
+  Task; a failed start is retried on the next read unless `retry_on_failure=False`.
+
 - `JProp` aliases: `JProp("page_size", aliases=("limit",))` reads `page_size` or `limit` and writes only
   `page_size`. Aliases are exact JSON names, count as known fields for `JsonUnknownFieldHandling.disallow`, and
   are rejected on properties and where they clash with another field's name. Both backends.

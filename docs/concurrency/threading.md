@@ -1,5 +1,5 @@
 ---
-description: SemaphoreSlim, ThreadLocal, AsyncLocal, ManualResetEvent and ThreadPool work items for Python, modelled on .NET System.Threading. Limit parallelism from threads and from tasks.
+description: SemaphoreSlim, ThreadLocal, Lazy, AsyncLazy, AsyncLocal, ManualResetEvent and ThreadPool work items for Python, modelled on .NET System.Threading. Limit parallelism from threads and from tasks.
 ---
 # Threading primitives
 
@@ -40,6 +40,34 @@ on timeout, and raise `OperationCanceledError` when the token is cancelled.
 A coroutine that resumes on another pool worker after an `await` sees that worker's value. For values that follow
 the task instead, use [`AsyncLocal`](#asynclocal). `ThreadLocal(factory, track_all_values=True)` makes `values` list
 every thread's value.
+
+## Lazy
+
+`Lazy[T]` creates a value on first use, as .NET's `Lazy<T>`. By default the factory runs exactly once, however many
+threads read `value` at the same time; the others wait for its result:
+
+```python
+--8<-- "examples/threading/overview.py:lazy"
+```
+
+The second argument is a `LazyThreadSafetyMode`, as in .NET: `EXECUTION_AND_PUBLICATION` (the default),
+`PUBLICATION_ONLY` (threads may run the factory concurrently; the first value published wins) or `NONE` (no locking,
+for a `Lazy` one thread uses). An exception from the factory is cached and raised again by every later read, except in
+`PUBLICATION_ONLY` mode, where the next read tries again. `Lazy[T]()` without a factory creates `T()`, and
+`Lazy.from_value(v)` is created already.
+
+## AsyncLazy
+
+`AsyncLazy[T]` does the same for async initialization: the first `await` (or read of `task`) starts the factory with
+`Task.run`, and every caller, concurrent or later, gets that one Task:
+
+```python
+--8<-- "examples/threading/overview.py:async_lazy"
+```
+
+.NET has no `AsyncLazy` built in; the widely used ones (Microsoft.VisualStudio.Threading, Nito.AsyncEx) work like this.
+A failed or cancelled start isn't kept: the next read starts the factory again, so a connection that failed to open
+is retried. `AsyncLazy(factory, retry_on_failure=False)` keeps the failure like a value instead.
 
 ## AsyncLocal
 

@@ -5,12 +5,13 @@ from __future__ import annotations
 import math
 import threading as _threading
 import time as _time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable, Generator
 from contextvars import Context, ContextVar
 from dataclasses import dataclass
 from functools import partial as _partial
 from datetime import timedelta
-from typing import TYPE_CHECKING, Any, Final, cast, overload
+from enum import IntEnum
+from typing import TYPE_CHECKING, Any, Final, cast, get_args, overload
 
 from flpit.core.linq import ArgumentNullError, ArgumentOutOfRangeError, InvalidOperationError
 
@@ -962,6 +963,195 @@ class SemaphoreSlim:
 
     def __repr__(self) -> str:
         return f"SemaphoreSlim(current_count={self._current_count})"
+
+
+
+# ---------------------------------------------------------------------------
+# Lazy / AsyncLazy
+# ---------------------------------------------------------------------------
+
+class LazyThreadSafetyMode(IntEnum):
+    """How a ``Lazy`` behaves when several threads read ``value`` first (.NET ``LazyThreadSafetyMode``)."""
+
+    NONE = 0
+    """Not thread-safe: for a ``Lazy`` only one thread uses."""
+    PUBLICATION_ONLY = 1
+    """Threads may run the factory concurrently; the first value published wins. Exceptions aren't cached."""
+    EXECUTION_AND_PUBLICATION = 2
+    """The factory runs once, under a lock; other threads wait for its value (the default)."""
+
+
+_LAZY_RECURSION: Final = "ValueFactory attempted to access the Value property of this instance."
+
+
+class Lazy[T]:
+    """A value created on first use (.NET ``System.Lazy<T>``).
+
+    ``Lazy(factory)`` calls ``factory`` the first time ``value`` is read and returns that value from
+    then on. ``Lazy[T]()`` without a factory creates ``T()``. ``Lazy.from_value(v)`` is already
+    created. ``mode`` (a ``LazyThreadSafetyMode``, or ``True``/``False`` for
+    ``EXECUTION_AND_PUBLICATION``/``NONE``) decides what concurrent first reads do; the default runs
+    the factory exactly once. As in .NET, ``Lazy(True)`` and ``Lazy(mode)`` are the overloads without
+    a factory.
+
+    Exceptions, as in .NET: an exception from ``factory`` is cached and raised again by every later
+    read (the same exception object), except in ``PUBLICATION_ONLY`` mode, where the next read tries
+    again. Without a factory, exceptions are never cached. A factory that reads its own ``value``
+    raises ``InvalidOperationError`` (``PUBLICATION_ONLY``: unbounded recursion, as in .NET)::
+
+        settings = Lazy(load_settings)
+        settings.value.timeout      # loaded here, once
+    """
+
+    __slots__ = ("_box", "_factory", "_mode", "_lock", "_error", "_creating", "__orig_class__", "__weakref__")
+
+    def __init__(
+            self,
+            value_factory: Callable[[], T] | bool | int = _NO_FACTORY,
+            mode: bool | LazyThreadSafetyMode | int = LazyThreadSafetyMode.EXECUTION_AND_PUBLICATION,
+    ) -> None:
+        if isinstance(value_factory, int):  # Lazy(bool isThreadSafe) / Lazy(LazyThreadSafetyMode mode)
+            value_factory, mode = _NO_FACTORY, value_factory
+        if value_factory is None:
+            raise ArgumentNullError("valueFactory")
+        if value_factory is not _NO_FACTORY and not callable(value_factory):
+            raise TypeError("value_factory must be callable")
+        if isinstance(mode, bool):
+            mode = LazyThreadSafetyMode.EXECUTION_AND_PUBLICATION if mode else LazyThreadSafetyMode.NONE
+        if mode not in tuple(LazyThreadSafetyMode):
+            raise ArgumentOutOfRangeError("mode", "The mode argument specifies an invalid value.")
+        self._box: tuple[T] | None = None
+        self._factory: Any = value_factory
+        self._mode = LazyThreadSafetyMode(mode)
+        self._lock = _threading.RLock()
+        self._error: tuple[BaseException, Any] | None = None
+        self._creating = False
+
+    @classmethod
+    def from_value(cls, value: T) -> Lazy[T]:
+        """An already created ``Lazy`` (.NET ``new Lazy<T>(T value)``)."""
+        lazy = cls(lambda: value)
+        lazy._box = (value,)
+        lazy._factory = None
+        return lazy
+
+    @property
+    def is_value_created(self) -> bool:
+        return self._box is not None
+
+    @property
+    def value(self) -> T:
+        box = self._box
+        if box is not None:
+            return box[0]
+        if self._mode == LazyThreadSafetyMode.PUBLICATION_ONLY:
+            created = self._invoke()
+            with self._lock:
+                if self._box is None:
+                    self._box = (created,)
+                    self._factory = None
+                return self._box[0]
+        if self._mode == LazyThreadSafetyMode.NONE:
+            return self._create()
+        with self._lock:
+            box = self._box
+            return box[0] if box is not None else self._create()
+
+    def _create(self) -> T:
+        # NONE, or EXECUTION_AND_PUBLICATION under the lock: only this thread is here.
+        error = self._error
+        if error is not None:
+            raise error[0].with_traceback(error[1])
+        if self._creating:
+            raise InvalidOperationError(_LAZY_RECURSION)
+        self._creating = True
+        try:
+            created = self._invoke()
+        except BaseException as exc:
+            if self._factory is not _NO_FACTORY:  # without a factory, exceptions aren't cached
+                self._error = (exc, exc.__traceback__)
+            raise
+        finally:
+            self._creating = False
+        self._box = (created,)
+        self._factory = None  # free what the factory holds
+        return created
+
+    def _invoke(self) -> T:
+        factory = self._factory
+        if factory is not _NO_FACTORY:
+            return factory()
+        alias = getattr(self, "__orig_class__", None)
+        if alias is None:
+            raise TypeError("Lazy() without a value factory needs its type: Lazy[T]()")
+        return get_args(alias)[0]()
+
+    def __str__(self) -> str:
+        box = self._box
+        return str(box[0]) if box is not None else "Value is not created."
+
+    def __repr__(self) -> str:
+        box = self._box
+        return f"Lazy(value={box[0]!r})" if box is not None else "Lazy(<value not created>)"
+
+
+class AsyncLazy[T]:
+    """A value created on first use by async code, once (``AsyncLazy<T>`` of
+    Microsoft.VisualStudio.Threading and Nito.AsyncEx; .NET has none built in).
+
+    The first read of ``task`` (or ``await lazy``) starts ``factory`` with ``Task.run``; every caller,
+    concurrent or later, gets that same Task. ``factory`` may be ``async def`` or plain.
+
+    With ``retry_on_failure=True`` (the default) a failed or cancelled start isn't kept: callers that
+    already hold its Task see the failure, and the next read starts the factory again, so a failed
+    connection setup is retried. With ``False`` the failure is kept like a value::
+
+        pool = AsyncLazy(open_pool)
+        conn = await (await pool).acquire()
+    """
+
+    __slots__ = ("_factory", "_task", "_lock", "_retry", "__weakref__")
+
+    def __init__(self, factory: Callable[[], Awaitable[T] | T], *, retry_on_failure: bool = True) -> None:
+        if factory is None:
+            raise ArgumentNullError("factory")
+        if not callable(factory):
+            raise TypeError("factory must be callable")
+        self._factory = factory
+        self._task: Task[T] | None = None
+        self._lock = _threading.Lock()
+        self._retry = retry_on_failure
+
+    def _usable(self, task: Task[T] | None) -> bool:
+        return task is not None and not (self._retry and task.status in ("failed", "cancelled"))
+
+    @property
+    def task(self) -> Task[T]:
+        """The Task of the value: started on first read, then the same one (see ``retry_on_failure``)."""
+        task = self._task
+        if self._usable(task):
+            return cast("Task[T]", task)
+        with self._lock:
+            task = self._task
+            if not self._usable(task):
+                task = self._task = _task.Task.run(self._factory)
+            return cast("Task[T]", task)
+
+    @property
+    def is_started(self) -> bool:
+        return self._task is not None
+
+    @property
+    def is_value_created(self) -> bool:
+        task = self._task
+        return task is not None and task.status == "succeeded"
+
+    def __await__(self) -> Generator[Any, None, T]:
+        return self.task.__await__()
+
+    def __repr__(self) -> str:
+        task = self._task
+        return f"AsyncLazy({'not started' if task is None else task.status})"
 
 
 def _token(token: CancellationToken | None) -> CancellationToken:

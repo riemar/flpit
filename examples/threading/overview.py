@@ -109,3 +109,39 @@ def serve_one(request: str) -> None:       # runs on a pool worker, in a fresh c
 ThreadPool.queue(serve_one, "GET /")
 assert served.wait(5)
 # --8<-- [end:thread_pool]
+
+# --8<-- [start:lazy]
+from flpit.threading import Lazy
+
+loads = []
+
+
+def load_settings() -> dict[str, int]:
+    loads.append(1)                        # expensive: read files, parse, validate
+    return {"timeout": 30}
+
+
+settings = Lazy(load_settings)             # nothing loaded yet
+Task.wait_all([Task.run(lambda: settings.value["timeout"]) for _ in range(8)])
+assert settings.value["timeout"] == 30
+assert len(loads) == 1                     # eight readers, loaded once
+# --8<-- [end:lazy]
+
+# --8<-- [start:async_lazy]
+from flpit.threading import AsyncLazy
+
+
+async def connect() -> str:
+    await Task.delay(0.01)                 # open a pool, log in, ...
+    return "connection"
+
+connection = AsyncLazy(connect)
+
+
+async def handler() -> str:
+    return await connection                # the first caller starts it; everyone shares it
+
+
+assert Task.run(handler).result() == "connection"
+assert connection.task is connection.task  # one start, one Task
+# --8<-- [end:async_lazy]
